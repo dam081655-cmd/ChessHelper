@@ -1,0 +1,87 @@
+name: Build APK
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rapikan struktur folder
+        run: |
+          set -e
+          mkdir -p app/src/main/java/com/chesshelper app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26 gradle/wrapper
+          for f in MainActivity OverlayService ArrowView BoardReader Engine Prefs; do
+            [ -f "$f.kt" ] && mv "$f.kt" app/src/main/java/com/chesshelper/ || true
+          done
+          [ -f AndroidManifest.xml ] && mv AndroidManifest.xml app/src/main/ || true
+          for f in ic_launcher_background ic_launcher_foreground; do
+            [ -f "$f.xml" ] && mv "$f.xml" app/src/main/res/drawable/ || true
+          done
+          for f in ic_launcher ic_launcher_round; do
+            [ -f "$f.xml" ] && mv "$f.xml" app/src/main/res/mipmap-anydpi-v26/ || true
+          done
+          [ -f gradle-wrapper.properties ] && mv gradle-wrapper.properties gradle/wrapper/ || true
+          for f in MainActivity OverlayService ArrowView BoardReader Engine Prefs; do
+            [ -f "app/src/main/java/com/chesshelper/$f.kt" ] || { echo "::error::$f.kt tidak ada di repo (cek nama file)"; exit 1; }
+          done
+          [ -f app/src/main/AndroidManifest.xml ] || { echo "::error::AndroidManifest.xml tidak ada"; exit 1; }
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "ChessHelper"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.chesshelper"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.chesshelper"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              buildTypes { release { isMinifyEnabled = false } }
+          }
+          EOF
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - run: gradle assembleDebug
+      - run: cp app/build/outputs/apk/debug/app-debug.apk ChessHelper.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChessHelper-apk
+          path: ChessHelper.apk
+      - name: Buat Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v1.0.${{ github.run_number }}" ChessHelper.apk \
+            --target "${{ github.sha }}" \
+            --title "Chess Helper v1.0.${{ github.run_number }}" \
+            --notes "APK siap install (Android 8.0+). Download ChessHelper.apk di bawah."
