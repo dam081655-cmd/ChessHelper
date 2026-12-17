@@ -209,7 +209,8 @@ class OverlayService : Service() {
                 if (bmp == null) { say("Belum ada gambar layar"); return@Thread }
                 val white = prefs.white
                 val b = board.read(bmp, prefs.bx, prefs.by, prefs.bs, white)
-                if (b.indexOf('K') < 0 || b.indexOf('k') < 0) { say("Posisi tidak terbaca (raja tidak ketemu). Cek kotak papan."); return@Thread }
+                val fen = fenOf(b)
+                if (b.indexOf('K') < 0 || b.indexOf('k') < 0) { say("Posisi tidak terbaca (raja tidak ketemu).\nTerbaca: $fen"); return@Thread }
                 var cs = ""
                 if (b[60] == 'K' && b[63] == 'R') cs += "K"
                 if (b[60] == 'K' && b[56] == 'R') cs += "Q"
@@ -217,7 +218,7 @@ class OverlayService : Service() {
                 if (b[4] == 'k' && b[0] == 'r') cs += "q"
                 val pos = Pos(b, white, cs, -1)
                 var ms = Engine.legal(pos)
-                if (ms.isEmpty()) { say("Tidak ada langkah legal"); return@Thread }
+                if (ms.isEmpty()) { say("Tidak ada langkah legal.\nTerbaca: $fen"); return@Thread }
                 val n = minOf(prefs.count, ms.size)
                 val per = prefs.seconds * 1000L / n
                 val out = ArrayList<Arrow>(); var info = ""
@@ -231,9 +232,23 @@ class OverlayService : Service() {
                     ms = ms.filter { it !== r.m }
                 }
                 main.post { arrows.setArrows(out) }
-                say("Terbaik: $info")
+                say("Terbaik: $info\nTerbaca: $fen")
             } catch (e: Exception) { say("Gagal: ${e.message}") } finally { busy = false }
         }.start()
+    }
+
+    private fun fenOf(b: CharArray): String {
+        val sb = StringBuilder()
+        for (r in 0 until 8) {
+            var e = 0
+            for (f in 0 until 8) {
+                val c = b[r * 8 + f]
+                if (c == '.') e++ else { if (e > 0) { sb.append(e); e = 0 }; sb.append(c) }
+            }
+            if (e > 0) sb.append(e)
+            if (r < 7) sb.append('/')
+        }
+        return sb.toString()
     }
 
     private fun sq(i: Int) = "abcdefgh"[i and 7].toString() + (8 - (i shr 3))
