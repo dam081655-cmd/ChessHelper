@@ -54,7 +54,11 @@ class OverlayService : Service() {
     private lateinit var panelLp: WindowManager.LayoutParams
     private val main = Handler(Looper.getMainLooper())
     private val board = BoardReader()
-    @Volatile private var busy = false
+    @Volatile private var busyAt = 0L
+    /** "Sibuk" otomatis kedaluwarsa 15 detik, jadi tidak bisa macet selamanya. */
+    private var busy: Boolean
+        get() = busyAt != 0L && System.currentTimeMillis() - busyAt < 15000
+        set(v) { busyAt = if (v) System.currentTimeMillis() else 0L }
     private var started = false
 
     override fun onBind(i: Intent?): IBinder? = null
@@ -250,7 +254,7 @@ class OverlayService : Service() {
         arrows.setBoard(prefs.bx, prefs.by, prefs.bs, prefs.white, prefs.width * dens)
     }
 
-    private fun say(t: CharSequence) { main.post { status.text = t; status.alpha = 0.2f; status.animate().alpha(1f).setDuration(300).start() } }
+    private fun say(t: CharSequence) { main.post { status.text = t; status.alpha = 0.2f; status.animate().alpha(1f).setDuration(300).start(); Toast.makeText(this, t, Toast.LENGTH_SHORT).show() } }
 
     private fun loading(on: Boolean) { main.post { bar.visibility = if (on) View.VISIBLE else View.INVISIBLE } }
 
@@ -319,7 +323,7 @@ class OverlayService : Service() {
                     found = BoardFinder.find(bmp.width, bmp.height) { x, y -> bmp.getPixel(x, y) }
                     if (found == null) err = "Papan tidak ketemu, atur manual ya"
                 }
-            } catch (e: Exception) { err = "Gagal: ${e.message}" }
+            } catch (e: Throwable) { err = "Gagal: ${e.message}" }
             main.post {
                 root.alpha = 1f
                 found?.let { crop.sx = it.x; crop.sy = it.y; crop.ss = it.s; crop.invalidate() }
@@ -353,7 +357,7 @@ class OverlayService : Service() {
 
     private fun learn() {
         if (prefs.bs <= 0f) { say("Atur papan dulu"); return }
-        if (busy) return
+        if (busy) { say("Masih memproses, tunggu sebentar"); return }
         busy = true; loading(true); say("Belajar bidak…")
         Thread {
             try {
@@ -371,7 +375,7 @@ class OverlayService : Service() {
     private fun analyze() {
         if (prefs.bs <= 0f) { say("Atur papan dulu"); return }
         if (!board.ready) { say("Tekan Belajar dulu di posisi awal"); return }
-        if (busy) return
+        if (busy) { say("Masih memproses, tunggu sebentar"); return }
         busy = true; loading(true); say("Membaca papan…")
         Thread {
             try {
@@ -380,67 +384,4 @@ class OverlayService : Service() {
                 val white = useDetected(board.detectWhite(bmp, prefs.bx, prefs.by, prefs.bs))
                 val b = board.read(bmp, prefs.bx, prefs.by, prefs.bs, white)
                 val fen = fenOf(b)
-                if (b.indexOf('K') < 0 || b.indexOf('k') < 0) { say("Posisi tidak terbaca (raja tidak ketemu).\nTerbaca: $fen"); return@Thread }
-                var cs = ""
-                if (b[60] == 'K' && b[63] == 'R') cs += "K"
-                if (b[60] == 'K' && b[56] == 'R') cs += "Q"
-                if (b[4] == 'k' && b[7] == 'r') cs += "k"
-                if (b[4] == 'k' && b[0] == 'r') cs += "q"
-                val pos = Pos(b, white, cs, -1)
-                var ms = Engine.legal(pos)
-                if (ms.isEmpty()) { say("Tidak ada langkah legal.\nTerbaca: $fen"); return@Thread }
-                if (b.count { it == 'K' } != 1 || b.count { it == 'k' } != 1 ||
-                    (0 until 64).any { (it < 8 || it >= 56) && b[it].lowercaseChar() == 'p' } || Engine.kAtt(b, !white)) {
-                    say("Bacaan papan janggal (raja ${b.count { it == 'K' }}/${b.count { it == 'k' }}). Pastikan kotak papan pas (tombol Papan) dan sudah Belajar di posisi awal.\nTerbaca: $fen"); return@Thread
-                }
-                say("Mikir…")
-                val n = minOf(prefs.count, ms.size)
-                val ms0 = prefs.seconds * 1000L
-                val sf = Stockfish.search(applicationInfo.nativeLibraryDir + "/libstockfish.so", pos, ms, ms0, n)
-                val res = sf ?: Engine.search(pos, ms, ms0, n)
-                val engineName = if (sf != null) "Stockfish" else "Engine bawaan (${Stockfish.error})"
-                main.post { arrows.setArrows(res.mapIndexed { k, r -> Arrow(r.m.f, r.m.t, prefs.color(k), Score.label(r.score)) }) }
-                val info = SpannableStringBuilder()
-                val names = arrayOf("Terbaik", "Alternatif 1", "Alternatif 2")
-                res.forEachIndexed { k, r ->
-                    val sc = if (Score.isMate(r.score)) "MAT dalam ${Score.mateIn(r.score)} langkah" else "peluang menang ${Score.winPct(r.score)}%"
-                    val at = info.length
-                    info.append("● ")
-                    info.setSpan(ForegroundColorSpan(prefs.color(k)), at, at + 1, 0)
-                    info.append("${names[k]}: ${sq(r.m.f)} → ${sq(r.m.t)}  ($sc)\n")
-                }
-                if (res.isNotEmpty() && Score.isMate(res[0].score)) info.append("MAT TERCEPAT: ikuti panah 1 (mat dalam ${Score.mateIn(res[0].score)} langkah)\n")
-                info.append("$engineName · ")
-                info.append("Kedalaman ${res.firstOrNull()?.depth ?: 0}\n$fen")
-                say(info)
-            } catch (e: Throwable) { say("Gagal (${e.javaClass.simpleName}): ${e.message}") } finally { busy = false; loading(false) }
-        }.start()
-    }
-
-    private fun fenOf(b: CharArray): String {
-        val sb = StringBuilder()
-        for (r in 0 until 8) {
-            var e = 0
-            for (f in 0 until 8) {
-                val c = b[r * 8 + f]
-                if (c == '.') e++ else { if (e > 0) { sb.append(e); e = 0 }; sb.append(c) }
-            }
-            if (e > 0) sb.append(e)
-            if (r < 7) sb.append('/')
-        }
-        return sb.toString()
-    }
-
-    private fun sq(i: Int) = "abcdefgh"[i and 7].toString() + (8 - (i shr 3))
-
-    override fun onDestroy() {
-        try { wm.removeView(arrows) } catch (_: Exception) {}
-        try { cropRoot?.let { wm.removeView(it) } } catch (_: Exception) {}
-        try { wm.removeView(panel) } catch (_: Exception) {}
-        try { wm.removeView(bubble) } catch (_: Exception) {}
-        Thread { Stockfish.close() }.start()
-        synchronized(lock) { last?.close(); last = null }
-        vd?.release(); reader?.close(); proj?.stop(); capThread?.quitSafely()
-        super.onDestroy()
-    }
-}
+                if (b.indexOf('K') < 0 || b.indexOf('k') < 0) { say("Posisi tidak terbaca (raja tidak ketemu).\
