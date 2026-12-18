@@ -94,7 +94,8 @@ jobs:
           gradle-version: "8.7"
       - name: Build versi lite (tanpa Stockfish, kecil)
         run: |
-          gradle assembleDebug
+          set -o pipefail
+          gradle assembleDebug 2>&1 | tee -a build.log
           cp app/build/outputs/apk/debug/app-debug.apk ChessHelper-lite.apk
       - name: Ambil Stockfish 17.1
         run: |
@@ -108,7 +109,8 @@ jobs:
           readelf -lW app/src/main/jniLibs/arm64-v8a/libstockfish.so | grep -E "Type|LOAD" || true
       - name: Build versi penuh (dengan Stockfish)
         run: |
-          gradle assembleDebug
+          set -o pipefail
+          gradle assembleDebug 2>&1 | tee -a build.log
           cp app/build/outputs/apk/debug/app-debug.apk ChessHelper.apk
       - name: Cek APK valid
         run: |
@@ -134,3 +136,13 @@ jobs:
             --target "${{ github.sha }}" \
             --title "Chess Helper v1.0.${{ github.run_number }}" \
             --notes "Coba ChessHelper-lite.apk dulu (kecil, engine bawaan). ChessHelper.apk (besar, ada Stockfish) butuh HP arm64. Uninstall versi lama sebelum install."
+      - name: Tampilkan error (hanya kalau gagal)
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            grep -E "^e: |What went wrong|error:|Unresolved|FAILED" -A2 build.log | head -40 > err.txt || true
+          fi
+          [ -s err.txt ] || echo "Tidak ada baris error Kotlin. Gagal sebelum Gradle (cek langkah Rapikan struktur folder)." > err.txt
+          cat err.txt
+          head -10 err.txt | while IFS= read -r l; do echo "::error::$l"; done
+          { echo '### Error build'; echo '```'; cat err.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
