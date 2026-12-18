@@ -32,6 +32,10 @@ class Prefs(c: Context) {
             sp.edit().putInt("mode", v).apply()
             if (v != 0) white = v == 1
         }
+    /** Tutup menu otomatis setelah saran muncul, supaya papan tidak tertutup. */
+    var autoClose: Boolean
+        get() = sp.getBoolean("autoclose", true)
+        set(v) = sp.edit().putBoolean("autoclose", v).apply()
     var bubX: Int
         get() = sp.getInt("bubx", -1)
         set(v) = sp.edit().putInt("bubx", v).apply()
