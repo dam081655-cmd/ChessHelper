@@ -166,6 +166,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           TAG="v1.0.${{ github.run_number }}"
+          # kalau tag/rilis dengan nomor ini sudah ada (misal re-run), hapus dulu lalu buat ulang
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" ChessHelper-lite.apk ChessHelper.apk \
             --target "${{ github.sha }}" \
             --title "Chess Helper $TAG" \
