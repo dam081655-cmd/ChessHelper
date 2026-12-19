@@ -148,10 +148,15 @@ jobs:
       - name: Buat Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "v1.0.${{ github.run_number }}" ChessHelper-lite.apk ChessHelper.apk \
+          set -e
+          tag="v1.0.${{ github.run_number }}"
+          # kalau tag/release dengan nama sama sudah ada (dari run lama), hapus dulu supaya tidak bentrok
+          gh release delete "$tag" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$tag" ChessHelper-lite.apk ChessHelper.apk \
             --target "${{ github.sha }}" \
-            --title "Chess Helper v1.0.${{ github.run_number }}" \
+            --title "Chess Helper $tag" \
             --notes "Coba ChessHelper-lite.apk dulu (kecil, engine bawaan). ChessHelper.apk (besar, ada Stockfish) butuh HP arm64. Uninstall versi lama sebelum install."
       - name: Tampilkan error (hanya kalau gagal)
         if: failure()
