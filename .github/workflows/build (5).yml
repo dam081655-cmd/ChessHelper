@@ -160,20 +160,19 @@ jobs:
             "$bt/aapt2" dump badging "$a" | head -3
             unzip -l "$a" | grep -E "lib/|classes" || true
           done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ChessHelper-apk
-          path: |
-            ChessHelper.apk
-            ChessHelper-lite.apk
       - name: Buat Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "v1.0.${{ github.run_number }}" ChessHelper-lite.apk ChessHelper.apk \
+          TAG="v1.0.${{ github.run_number }}"
+          gh release create "$TAG" ChessHelper-lite.apk ChessHelper.apk \
             --target "${{ github.sha }}" \
-            --title "Chess Helper v1.0.${{ github.run_number }}" \
+            --title "Chess Helper $TAG" \
+            --latest \
             --notes "Coba ChessHelper-lite.apk dulu (kecil, engine bawaan). ChessHelper.apk (besar, ada Stockfish) butuh HP arm64. Uninstall versi lama sebelum install."
+          echo "### APK ada di Releases: $TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/${{ github.repository }}/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
       - name: Tampilkan error (hanya kalau gagal)
         if: failure()
         run: |
