@@ -1,0 +1,186 @@
+name: Build APK
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  RUN_NUMBER: ${{ github.run_number }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rapikan struktur folder
+        run: |
+          set -e
+          # cari file di mana pun berdasarkan isinya; kalau ada dobel, pakai yang paling baru di-commit
+          pick() {
+            best=""; bt=-1
+            while IFS= read -r -d '' f; do
+              t=$(git log -1 --format=%ct -- "$f"); t=${t:-0}
+              if [ "$t" -gt "$bt" ]; then bt=$t; best="$f"; fi
+            done < <(grep -rlIZE "$1" . --exclude-dir=.git --exclude-dir=.github)
+            printf '%s' "$best"
+          }
+          take() { # $1 = pola isi, $2 = nama tujuan
+            f=$(pick "$1")
+            if [ -z "$f" ]; then
+              echo "Isi repo:"; git ls-files
+              echo "::error::Isi $2 tidak ditemukan di file mana pun. Upload file itu."; exit 1
+            fi
+            echo "$2 <- $f"; cp "$f" "$tmp/$2"
+          }
+          tmp=$(mktemp -d)
+          for n in MainActivity OverlayService ArrowView BoardReader Prefs; do
+            take "^[[:space:]]*class $n\b" "$n.kt"
+          done
+          take "^[[:space:]]*object Engine\b" Engine.kt
+          take "<manifest " AndroidManifest.xml
+          # ikon bawaan dulu (cadangan), lalu ditimpa file ikon dari repo kalau ada
+          cat > "$tmp/ic_launcher_background.xml" <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#1F3D36" android:pathData="M0,0h108v108h-108z"/>
+              <path android:fillColor="#3F7A68" android:pathData="M27,0h27v27h-27z M81,0h27v27h-27z M0,27h27v27h-27z M54,27h27v27h-27z M27,54h27v27h-27z M81,54h27v27h-27z M0,81h27v27h-27z M54,81h27v27h-27z"/>
+          </vector>
+          EOF
+          cat > "$tmp/ic_launcher_foreground.xml" <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:pathData="M32,76 L62,46" android:strokeColor="#FFFFFF" android:strokeWidth="17" android:strokeLineCap="round"/>
+              <path android:pathData="M32,76 L62,46" android:strokeColor="#52E08A" android:strokeWidth="10" android:strokeLineCap="round"/>
+              <path android:fillColor="#52E08A" android:strokeColor="#FFFFFF" android:strokeWidth="4" android:strokeLineJoin="round" android:pathData="M81,27 L75,55 L53,33 Z"/>
+          </vector>
+          EOF
+          for n in ic_launcher ic_launcher_round; do
+            cat > "$tmp/$n.xml" <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_background"/>
+              <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+          </adaptive-icon>
+          EOF
+          done
+          for n in ic_launcher_background ic_launcher_foreground ic_launcher ic_launcher_round; do
+            f=$(find . -name "$n.xml" -not -path './.git/*' -not -path './app/*' -print -quit)
+            if [ -n "$f" ]; then cp "$f" "$tmp/$n.xml"; echo "$n <- $f"; else echo "::notice::$n.xml tidak ada di repo, pakai ikon bawaan"; fi
+          done
+          # tanda tangan tetap: kalau chess.keystore ada di repo, tiap build memakai kunci yang sama, jadi bisa update tanpa uninstall
+          ks=$(find . -name chess.keystore -not -path './.git/*' -print -quit)
+          if [ -n "$ks" ]; then cp "$ks" "$tmp/chess.keystore"; echo "Pakai keystore tetap: $ks"; else echo "::warning::chess.keystore tidak ditemukan, APK ditandatangani kunci acak (update harus uninstall dulu)"; fi
+          rm -rf app
+          mkdir -p app/src/main/java/com/chesshelper app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
+          mv "$tmp"/*.kt app/src/main/java/com/chesshelper/
+          mv "$tmp"/AndroidManifest.xml app/src/main/
+          [ -f "$tmp/chess.keystore" ] && mv "$tmp/chess.keystore" app/chess.keystore || true
+          mv "$tmp"/ic_launcher_*ground.xml app/src/main/res/drawable/
+          mv "$tmp"/ic_launcher*.xml app/src/main/res/mipmap-anydpi-v26/
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "ChessHelper"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.chesshelper"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.chesshelper"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = (System.getenv("RUN_NUMBER") ?: "1").toInt()
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/libstockfish.so" } }
+              buildTypes { release { isMinifyEnabled = false } }
+              if (file("chess.keystore").exists()) {
+                  signingConfigs {
+                      create("fixed") {
+                          storeFile = file("chess.keystore")
+                          storePassword = "chesshelper"
+                          keyAlias = "chess"
+                          keyPassword = "chesshelper"
+                      }
+                  }
+                  buildTypes { getByName("debug") { signingConfig = signingConfigs.getByName("fixed") } }
+              }
+          }
+          EOF
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Build versi lite (tanpa Stockfish, kecil)
+        run: |
+          set -o pipefail
+          gradle assembleDebug 2>&1 | tee -a build.log
+          cp app/build/outputs/apk/debug/app-debug.apk ChessHelper-lite.apk
+      - name: Ambil Stockfish 17.1
+        run: |
+          set -e
+          sf=$(mktemp -d)
+          curl -fsSL --retry 3 -o "$sf/sf.tar" https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-android-armv8.tar
+          echo "634d8e7af7f776e641d909b49fa52e7f88e8ec3f18c0535ee63d564bf246ebcd  $sf/sf.tar" | sha256sum -c -
+          tar -xf "$sf/sf.tar" -C "$sf"
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp "$sf/stockfish/stockfish-android-armv8" app/src/main/jniLibs/arm64-v8a/libstockfish.so
+          readelf -lW app/src/main/jniLibs/arm64-v8a/libstockfish.so | grep -E "Type|LOAD" || true
+      - name: Build versi penuh (dengan Stockfish)
+        run: |
+          set -o pipefail
+          gradle assembleDebug 2>&1 | tee -a build.log
+          cp app/build/outputs/apk/debug/app-debug.apk ChessHelper.apk
+      - name: Cek APK valid
+        run: |
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          for a in ChessHelper.apk ChessHelper-lite.apk; do
+            echo "== $a"; ls -l "$a"; sha256sum "$a"
+            unzip -tq "$a"
+            "$bt/apksigner" verify --verbose "$a" | head -6
+            "$bt/aapt2" dump badging "$a" | head -3
+            unzip -l "$a" | grep -E "lib/|classes" || true
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChessHelper-apk
+          path: |
+            ChessHelper.apk
+            ChessHelper-lite.apk
+      - name: Buat Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v1.0.${{ github.run_number }}" ChessHelper-lite.apk ChessHelper.apk \
+            --target "${{ github.sha }}" \
+            --title "Chess Helper v1.0.${{ github.run_number }}" \
+            --notes "Coba ChessHelper-lite.apk dulu (kecil, engine bawaan). ChessHelper.apk (besar, ada Stockfish) butuh HP arm64. Uninstall versi lama sebelum install."
+      - name: Tampilkan error (hanya kalau gagal)
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            grep -E "^e: |What went wrong|error:|Unresolved|FAILED" -A2 build.log | head -40 > err.txt || true
+          fi
+          [ -s err.txt ] || echo "Tidak ada baris error Kotlin. Gagal sebelum Gradle (cek langkah Rapikan struktur folder)." > err.txt
+          cat err.txt
+          head -10 err.txt | while IFS= read -r l; do echo "::error::$l"; done
+          { echo '### Error build'; echo '```'; cat err.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
