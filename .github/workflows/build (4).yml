@@ -32,19 +32,22 @@ jobs:
               echo "Isi repo:"; git ls-files
               echo "::error::Isi $2 tidak ditemukan di file mana pun. Upload file itu."; exit 1
             fi
-            echo "$2 <- $f"; cp "$f" "$tmp/$2"
+            echo "$2 <- $f"; cp "$f" "$tmp/$2"; echo "$f" >> "$tmp/.used"
+          }
+          opt() { # file pendukung opsional: $1 = pola isi, $2 = nama tujuan; dilewati kalau sudah ikut tersalin
+            f=$(pick "$1")
+            if [ -z "$f" ]; then echo "::warning::$2: tidak ada file yang berisi $1. Upload file itu kalau dipakai."; return 0; fi
+            if grep -qxF "$f" "$tmp/.used" 2>/dev/null; then echo "$2 sudah ikut dari $f"; return 0; fi
+            echo "$2 <- $f"; cp "$f" "$tmp/$2"; echo "$f" >> "$tmp/.used"
           }
           tmp=$(mktemp -d)
           for n in MainActivity OverlayService ArrowView BoardReader Prefs; do
             take "^[[:space:]]*class $n\b" "$n.kt"
           done
           take "^[[:space:]]*object Engine\b" Engine.kt
-          # I18n (terjemahan/bahasa) dipakai MainActivity; ikut disalin kalau ada di repo
-          if [ -n "$(pick '^[[:space:]]*(object|class) I18n\b')" ]; then
-            take "^[[:space:]]*(object|class) I18n\b" I18n.kt
-          else
-            echo "::warning::File I18n tidak ditemukan di repo. Kalau MainActivity memakai I18n, upload file I18n.kt."
-          fi
+          # file pendukung yang dipakai MainActivity/ArrowView (ikut disalin kalau ada di repo)
+          opt "^[[:space:]]*(object|class|enum class) I18n\\b" I18n.kt
+          opt "^[[:space:]]*(object|class|enum class|interface) Ease\\b" Ease.kt
           take "<manifest " AndroidManifest.xml
           # ikon bawaan dulu (cadangan), lalu ditimpa file ikon dari repo kalau ada
           cat > "$tmp/ic_launcher_background.xml" <<'EOF'
