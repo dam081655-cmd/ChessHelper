@@ -14,3 +14,7 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+
+# Jadikan folder native/ workspace-nya sendiri. Tanpa ini cargo mencari ke folder induk
+# dan tersandung Cargo.toml lain yang ikut ke-upload di root repo.
+[workspace]
