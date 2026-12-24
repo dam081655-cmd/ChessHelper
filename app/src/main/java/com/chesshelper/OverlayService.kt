@@ -226,7 +226,7 @@ class OverlayService : Service() {
         vd = proj!!.createVirtualDisplay("cap", sw, sh, dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, null)
 
         buildOverlay()
-        showSplashOverlay()
+        bubble.alpha = 1f; bubble.scaleX = 1f; bubble.scaleY = 1f
         // panaskan Stockfish di latar, supaya saran pertama tidak menunggu engine menyala
         Thread {
             try {
@@ -669,7 +669,7 @@ class OverlayService : Service() {
         reg("Saran langkah terbaik", "best move analisis panah hint", Ic.TARGET, "Menu utama", saran, true)
         reg("Mode Main", "auto otomatis play panah giliran", Ic.PLAY, "Menu utama", autoRow, true)
         // halaman utama setinggi isinya, tapi dibatasi pageH supaya menu tidak memanjang
-        mainScroll = ThumbScroll(this, pageH, cMuted, cAccent, 6, 7f).apply {
+        mainScroll = ThumbScroll(this, pageH, cMuted, cAccent, 10, 0f).apply {
             isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(mainBody)
         }
         pageMain = mainScroll
@@ -905,12 +905,15 @@ class OverlayService : Service() {
         section("Performa")
         swRow(Ic.LEAF, "Eco mode (lebih dingin)", { prefs.eco }, { prefs.eco = it })
 
+        section("Rekam")
+        swRow(Ic.REC, "Rekam layar (tanpa suara)", { rec != null }, { toggleRec(it) })
+
         section("Aplikasi")
         val stopBtn = btn(Ic.CLOSE, "Hentikan Chess Helper", 0xFFB3363B.toInt(), Color.WHITE, 13f) { showConfirm(true) }
         setBody.addView(stopBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         reg("Hentikan Chess Helper", kwFor("Hentikan"), Ic.CLOSE, curSec, stopBtn, false)
 
-        setScroll = ThumbScroll(this, 0, cMuted, cAccent, 6, 7f).apply {
+        setScroll = ThumbScroll(this, 0, cMuted, cAccent, 10, 0f).apply {
             isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(setBody)
         }
         val backBtn = iconBtn(Ic.ARR_L, cBtnText) { showPage(false) }.apply { background = box(cDark, 16).apply { setStroke(dp(1), cEdge) } }
@@ -949,7 +952,7 @@ class OverlayService : Service() {
         searchTopV = searchTop
         val searchPage = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; minimumHeight = dp(230); clipChildren = false }
         searchPage.addView(searchTop)
-        searchPage.addView(ThumbScroll(this, dp(260), cMuted, cAccent, 6, 7f).apply {
+        searchPage.addView(ThumbScroll(this, dp(260), cMuted, cAccent, 10, 0f).apply {
             isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(searchList)
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         pageSearch = searchPage
@@ -1819,6 +1822,23 @@ class OverlayService : Service() {
     /** Sembunyikan panah, dan ikon/menu HANYA kalau menimpa papan (kalau tidak menimpa, tidak perlu kedip). */
     private var splashV: SplashView? = null
 
+    private var rec: ScreenRec? = null
+
+    private fun toggleRec(on: Boolean) {
+        if (!on) { stopRec(); return }
+        val h = capThread?.let { Handler(it.looper) } ?: return
+        try {
+            rec = ScreenRec(this, sw, sh, h) { draw -> synchronized(lock) { last?.let(draw) } }.also { it.start() }
+            say("Merekam layar…")
+        } catch (e: Exception) { rec = null; say("Gagal merekam: ${e.message}") }
+    }
+
+    private fun stopRec() {
+        val r = rec ?: return
+        rec = null
+        say(if (r.stop()) "Rekaman disimpan: ${r.where}" else "Rekaman gagal disimpan")
+    }
+
     /** Layar muat saat Chess Helper dinyalakan (aplikasi catur terbuka di belakangnya). Tidak bisa disentuh, hilang sendiri. */
     private fun showSplashOverlay() {
         if (splashV != null) return
@@ -2189,6 +2209,8 @@ class OverlayService : Service() {
                     return@Thread
                 }
                 val hint = board.whiteToMove(shot, prefs.bx, prefs.by, prefs.bs, white, b)
+                val trailB = b.copyOf()
+                main.post { arrows.setBoard(prefs.bx, prefs.by, prefs.bs, white, prefs.width * dens); arrows.track(trailB) }
                 val tr = tracker.observe(b, white, hint)
                 if (tr == null) { say("Posisi mustahil (kedua raja sedang skak), kemungkinan ada bidak salah baca. Tekan Saran lagi; kalau terus begitu, tekan Belajar (bisa di tengah game).\nTerbaca: $fen"); return@Thread }
                 val pos = tr.pos
@@ -2753,6 +2775,7 @@ class OverlayService : Service() {
         try { wm.removeView(bubble) } catch (_: Exception) {}
         island.remove()
         try { splashV?.let { wm.removeView(it) } } catch (_: Exception) {}
+        stopRec()
         Thread { Stockfish.close() }.start()
         synchronized(lock) { last?.close(); last = null }
         vd?.release(); reader?.close(); proj?.stop(); capThread?.quitSafely()
@@ -3033,5 +3056,92 @@ object ClickSound {
     fun play() {
         val t = track ?: return
         try { t.stop(); t.reloadStaticData(); t.play() } catch (_: Exception) {}
+    }
+}
+
+/** Perekam layar: menyalin frame tangkapan yang sudah ada ke MediaRecorder (izin proyeksi tidak diminta dua kali). */
+class ScreenRec(
+    private val c: android.content.Context, private val sw: Int, private val sh: Int,
+    private val h: Handler, private val withFrame: ((Image) -> Unit) -> Unit
+) {
+    var where = ""; private set
+    private val w = 720
+    private val hgt = (sh * 720 / sw) / 16 * 16
+    private var mr: android.media.MediaRecorder? = null
+    private var pfd: android.os.ParcelFileDescriptor? = null
+    private var uri: android.net.Uri? = null
+    private var bmp: android.graphics.Bitmap? = null
+    private var lastTs = -1L
+    @Volatile private var on = false
+
+    private val tick = object : Runnable {
+        override fun run() {
+            synchronized(this@ScreenRec) {
+                if (!on) return
+                try { drawFrame() } catch (_: Exception) {}
+            }
+            h.postDelayed(this, 40L)
+        }
+    }
+
+    private fun drawFrame() {
+        withFrame { img ->
+            if (img.timestamp != lastTs) {
+                val pl = img.planes[0]
+                val bw = pl.rowStride / pl.pixelStride
+                val b = bmp ?: android.graphics.Bitmap.createBitmap(bw, img.height, android.graphics.Bitmap.Config.ARGB_8888).also { bmp = it }
+                pl.buffer.rewind(); b.copyPixelsFromBuffer(pl.buffer); pl.buffer.rewind()
+                lastTs = img.timestamp
+            }
+        }
+        val b = bmp ?: return
+        val s = mr?.surface ?: return
+        val cv = s.lockHardwareCanvas()
+        try { cv.drawBitmap(b, android.graphics.Rect(0, 0, sw, sh), android.graphics.Rect(0, 0, w, hgt), null) }
+        finally { s.unlockCanvasAndPost(cv) }
+    }
+
+    fun start() {
+        val name = "chess_${System.currentTimeMillis()}.mp4"
+        @Suppress("DEPRECATION")
+        val m = if (Build.VERSION.SDK_INT >= 31) android.media.MediaRecorder(c) else android.media.MediaRecorder()
+        try {
+            m.setVideoSource(android.media.MediaRecorder.VideoSource.SURFACE)
+            m.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+            m.setVideoEncoder(android.media.MediaRecorder.VideoEncoder.H264)
+            m.setVideoSize(w, hgt); m.setVideoFrameRate(25); m.setVideoEncodingBitRate(6_000_000)
+            if (Build.VERSION.SDK_INT >= 29) {
+                val cvals = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Video.Media.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, "Movies/ChessHelper")
+                }
+                uri = c.contentResolver.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cvals)
+                pfd = c.contentResolver.openFileDescriptor(uri!!, "w")
+                m.setOutputFile(pfd!!.fileDescriptor)
+                where = "Movies/ChessHelper/$name"
+            } else {
+                val f = java.io.File(c.getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES), name)
+                m.setOutputFile(f.absolutePath); where = f.absolutePath
+            }
+            m.prepare(); m.start()
+        } catch (e: Exception) { m.release(); discard(); throw e }
+        mr = m; on = true
+        h.post(tick)
+    }
+
+    fun stop(): Boolean = synchronized(this) {
+        on = false; h.removeCallbacks(tick)
+        var ok = true
+        try { mr?.stop() } catch (_: Exception) { ok = false }
+        mr?.release(); mr = null
+        if (ok) { try { pfd?.close() } catch (_: Exception) {} } else discard()
+        bmp = null
+        ok
+    }
+
+    private fun discard() {
+        try { pfd?.close() } catch (_: Exception) {}
+        uri?.let { try { c.contentResolver.delete(it, null, null) } catch (_: Exception) {} }
     }
 }

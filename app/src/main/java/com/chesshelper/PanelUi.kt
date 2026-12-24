@@ -602,7 +602,10 @@ class ThumbScroll(
     }
 
     override fun dispatchDraw(cv: Canvas) {
+        val clip = cv.save()
+        cv.clipRect(scrollX, scrollY, scrollX + width, scrollY + height)
         super.dispatchDraw(cv)
+        cv.restoreToCount(clip)
         if (!scrollable()) return
         val th = thumbH(); val top = thumbTop(th)
         val w = (3f + 6f * press) * d
@@ -627,7 +630,7 @@ class ThumbScroll(
     private fun hit(x: Float, y: Float): Boolean {
         if (!scrollable()) return false
         val th = thumbH(); val top = thumbTop(th)
-        return x >= width - 14f * d && y >= top - 10f * d && y <= top + th + 10f * d
+        return x >= width - 22f * d && y >= top - 10f * d && y <= top + th + 10f * d
     }
 
     private fun startDrag(y: Float) {

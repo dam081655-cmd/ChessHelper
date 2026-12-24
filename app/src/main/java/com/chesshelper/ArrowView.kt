@@ -255,6 +255,20 @@ class ArrowView(c: Context) : View(c) {
     var preview = false
     private var boxes: List<MoveBox> = emptyList()
     private var badge: MoveBadge? = null
+    private var trail = IntArray(0)
+    private var trailFrom: CharArray? = null
+    /** Jejak langkah: tandai petak asal (tipis) dan petak tujuan (lebih jelas) dari perubahan papan terakhir. */
+    fun track(b: CharArray) {
+        val p = trailFrom; trailFrom = b.copyOf()
+        if (p == null) return
+        val d = (0 until 64).filter { p[it] != b[it] }
+        if (d.isEmpty()) return
+        trailOld = p; trailNow = b.copyOf()
+        trail = if (d.size <= 4) d.toIntArray() else IntArray(0)   // beda jauh = game baru
+        postInvalidate()
+    }
+    private var trailNow = CharArray(0)
+    private var trailOld = CharArray(0)
     /** true = jangan gambar apa pun (dipakai saat layar dibaca, supaya panah/ikon tidak ikut terbaca sebagai bidak). */
     @Volatile var suppressed = false
         set(v) { field = v; postInvalidate() }
@@ -278,9 +292,9 @@ class ArrowView(c: Context) : View(c) {
     fun setBoxes(b: List<MoveBox>) { boxes = b; invalidate() }
     fun setBadge(b: MoveBadge?) { badge = b; invalidate() }
     /** Hapus semuanya: panah, kotak, dan ikon penilaian. */
-    fun clearAll() { anim?.cancel(); list = emptyList(); boxes = emptyList(); badge = null; invalidate() }
+    fun clearAll() { anim?.cancel(); trail = IntArray(0); trailFrom = null; list = emptyList(); boxes = emptyList(); badge = null; invalidate() }
     /** true kalau ada panah yang sedang tampil (dipakai pembaca layar untuk tahu perlu menunggu frame bersih atau tidak). */
-    val shown: Boolean get() = list.isNotEmpty()
+    val shown: Boolean get() = list.isNotEmpty() || trail.isNotEmpty()
 
     private fun cx(i: Int): Float { val col = if (white) i and 7 else 7 - (i and 7); return bx + (col + 0.5f) * bs / 8 }
     private fun cy(i: Int): Float { val row = if (white) i shr 3 else 7 - (i shr 3); return by + (row + 0.5f) * bs / 8 }
@@ -291,6 +305,23 @@ class ArrowView(c: Context) : View(c) {
         val loc = IntArray(2); getLocationOnScreen(loc)
         if (!preview) c.translate(-loc[0].toFloat(), -loc[1].toFloat())
         val sq = bs / 8
+        if (!suppressed) for (i in trail) {
+            paint.style = Paint.Style.FILL
+            paint.color = if (trailNow[i] == '.') 0x55F6D84C else 0x88F6D84C.toInt()
+            c.drawRect(cx(i) - sq / 2, cy(i) - sq / 2, cx(i) + sq / 2, cy(i) + sq / 2, paint)
+        }
+        // panah jejak: dari petak asal ke petak tujuan langkah yang sudah dijalankan (rokade = dua panah)
+        if (!suppressed) for (to in trail) {
+            val pc = trailNow[to]
+            if (pc == '.') continue
+            val from = trail.firstOrNull { trailOld[it] == pc && trailNow[it] != pc } ?: continue
+            val x1 = cx(from); val y1 = cy(from); val x2 = cx(to); val y2 = cy(to)
+            val ang = Math.atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = sq * 0.12f; paint.color = 0xAAE6B800.toInt()
+            c.drawLine(x1, y1, x2, y2, paint)
+            for (side in doubleArrayOf(-0.55, 0.55)) c.drawLine(x2, y2,
+                x2 - (Math.cos(ang + side) * sq * 0.35).toFloat(), y2 - (Math.sin(ang + side) * sq * 0.35).toFloat(), paint)
+        }
         if (preview) {
             paint.style = Paint.Style.FILL
             for (i in 0 until 64) {
